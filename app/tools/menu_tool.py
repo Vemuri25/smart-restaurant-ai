@@ -7,7 +7,7 @@ tool returns, and the bill is always calculated here with plain arithmetic.
 from __future__ import annotations
 
 import json
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass, fields, replace
 from pathlib import Path
 from typing import Iterable
 
@@ -16,6 +16,7 @@ DEFAULT_MENU_PATH = PROJECT_ROOT / "data" / "menu.json"
 
 SPICE_ORDER = ["mild", "medium", "hot"]
 CATEGORIES = ["appetizers", "main_course", "beverages", "desserts"]
+STATIONS = ["kitchen", "bar", "dessert"]
 
 
 @dataclass(frozen=True)
@@ -52,8 +53,39 @@ class MenuTool:
         self.restaurant: str = data["restaurant"]
         self.currency: str = data["currency"]
         self.tax_rate: float = data["tax_rate"]
-        self._items = {raw["id"]: MenuItem(**raw) for raw in data["items"]}
+        self._items: dict[str, MenuItem] = {}
+        for position, raw in enumerate(data["items"], start=1):
+            item = self._validate(raw, position)
+            if item.id in self._items:
+                raise ValueError(f"menu.json item #{position}: duplicate id '{item.id}'")
+            self._items[item.id] = item
         self._sold_out: dict[str, bool] = {}   # live changes from the kitchen
+
+    # ------------------------------------------------------------- validation
+    @staticmethod
+    def _validate(raw: dict, position: int) -> MenuItem:
+        """Turn one JSON entry into a MenuItem, or explain exactly what is wrong."""
+        where = f"menu.json item #{position} ({raw.get('id', 'no id')})"
+        expected = {f.name for f in fields(MenuItem)}
+        missing, extra = expected - raw.keys(), raw.keys() - expected
+        if missing:
+            raise ValueError(f"{where}: missing field(s) {sorted(missing)}")
+        if extra:
+            raise ValueError(f"{where}: unknown field(s) {sorted(extra)}")
+        checks = [
+            (raw["category"] in CATEGORIES, f"category must be one of {CATEGORIES}"),
+            (raw["spice_level"] in SPICE_ORDER, f"spice_level must be one of {SPICE_ORDER}"),
+            (raw["station"] in STATIONS, f"station must be one of {STATIONS}"),
+            (isinstance(raw["price"], (int, float)) and raw["price"] > 0, "price must be a positive number"),
+            (isinstance(raw["rating"], (int, float)) and 0 <= raw["rating"] <= 5, "rating must be between 0 and 5"),
+            (all(isinstance(raw[k], bool) for k in ("vegetarian", "vegan", "available")),
+             "vegetarian, vegan and available must be true or false"),
+            (not raw["vegan"] or raw["vegetarian"], "a vegan dish must also be vegetarian"),
+        ]
+        for ok, message in checks:
+            if not ok:
+                raise ValueError(f"{where}: {message}")
+        return MenuItem(**raw)
 
     # ---------------------------------------------------------------- lookups
     def all_items(self) -> list[MenuItem]:
