@@ -60,6 +60,7 @@ class MenuTool:
                 raise ValueError(f"menu.json item #{position}: duplicate id '{item.id}'")
             self._items[item.id] = item
         self._sold_out: dict[str, bool] = {}   # live changes from the kitchen
+        self._live_ratings: dict[str, tuple[float, int]] = {}   # from customer feedback
 
     # ------------------------------------------------------------- validation
     @staticmethod
@@ -136,9 +137,23 @@ class MenuTool:
             raise KeyError(f"Unknown item {item_id}")
         self._sold_out[item_id] = available
 
+    def base_rating(self, item_id: str) -> tuple[float, int]:
+        """Rating and review count from menu.json, before any live feedback."""
+        item = self._items[item_id]
+        return item.rating, item.review_count
+
+    def set_live_rating(self, item_id: str, rating: float, review_count: int) -> None:
+        """Called by the feedback tool so rankings follow what customers think."""
+        if item_id not in self._items:
+            raise KeyError(f"Unknown item {item_id}")
+        self._live_ratings[item_id] = (round(rating, 2), review_count)
+
     def _live(self, item: MenuItem) -> MenuItem:
         if item.id in self._sold_out:
-            return replace(item, available=self._sold_out[item.id])
+            item = replace(item, available=self._sold_out[item.id])
+        if item.id in self._live_ratings:
+            rating, count = self._live_ratings[item.id]
+            item = replace(item, rating=rating, review_count=count)
         return item
 
     # ---------------------------------------------------------------- billing
