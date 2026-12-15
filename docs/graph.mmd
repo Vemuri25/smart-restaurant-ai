@@ -1,0 +1,68 @@
+---
+config:
+  flowchart:
+    curve: linear
+---
+graph TD;
+	__start__([<p>__start__</p>]):::first
+	load_memory(load_memory)
+	understand_request(understand_request)
+	update_memory(update_memory)
+	menu_lookup(menu_lookup)
+	check_availability(check_availability)
+	find_alternatives(find_alternatives)
+	recommend(recommend)
+	confirm_replacement(confirm_replacement)
+	price_order(price_order)
+	human_approval(human_approval)
+	collect_feedback(collect_feedback)
+	billing(billing)
+	payment(payment)
+	forget_memory(forget_memory)
+	confirm_preferences(confirm_preferences)
+	general_reply(general_reply)
+	ask_clarification(ask_clarification)
+	submit_order(submit_order)
+	handle_rejection(handle_rejection)
+	show_menu(show_menu)
+	nothing_to_order(nothing_to_order)
+	__end__([<p>__end__</p>]):::last
+	__start__ --> load_memory;
+	billing -.-> __end__;
+	billing -.-> payment;
+	check_availability -.-> find_alternatives;
+	check_availability -.-> recommend;
+	collect_feedback --> billing;
+	confirm_replacement -.-> nothing_to_order;
+	confirm_replacement -.-> price_order;
+	find_alternatives -.-> ask_clarification;
+	find_alternatives -.-> recommend;
+	human_approval -.-> handle_rejection;
+	human_approval -.-> submit_order;
+	load_memory --> understand_request;
+	menu_lookup --> check_availability;
+	payment -.-> __end__;
+	price_order --> human_approval;
+	recommend -.-> confirm_replacement;
+	recommend -.-> nothing_to_order;
+	recommend -.-> price_order;
+	understand_request -.-> forget_memory;
+	understand_request -.-> update_memory;
+	update_memory -.-> collect_feedback;
+	update_memory -.-> confirm_preferences;
+	update_memory -.-> general_reply;
+	update_memory -.-> menu_lookup;
+	update_memory -.-> show_menu;
+	ask_clarification --> __end__;
+	confirm_preferences --> __end__;
+	forget_memory --> __end__;
+	general_reply --> __end__;
+	handle_rejection --> __end__;
+	nothing_to_order --> __end__;
+	show_menu --> __end__;
+	submit_order --> __end__;
+	confirm_replacement -.-> confirm_replacement;
+	payment -.-> payment;
+	classDef default fill:#f2f0ff,line-height:1.2
+	classDef first fill-opacity:0
+	classDef last fill:#bfb6fc
