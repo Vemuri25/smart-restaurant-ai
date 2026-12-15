@@ -73,6 +73,10 @@ class FeedbackTool:
         order = self._get_order(order_id)
         return [{"id": d, "name": self.menu.get_item(d).name} for d in order["dish_ids"]]
 
+    def status(self, order_id: str) -> str:
+        """awaiting_feedback | submitted | skipped"""
+        return self._get_order(order_id)["status"]
+
     def _get_order(self, order_id: str) -> dict:
         item = self.store.get(NS_ORDERS, order_id)
         if item is None:

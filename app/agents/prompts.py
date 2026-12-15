@@ -4,7 +4,7 @@ UNDERSTAND_SYSTEM = """You are the request-understanding step of a restaurant or
 Read the customer's message and return ONLY a JSON object with exactly these fields:
 
 {
-  "intent": "recommend" | "order" | "update_preferences" | "forget" | "other",
+  "intent": "recommend" | "order" | "browse_menu" | "request_bill" | "update_preferences" | "forget" | "other",
   "preference_updates": {
     "cuisine": string or null,
     "spice_level": "mild" | "medium" | "hot" | null,
@@ -25,6 +25,9 @@ How to decide the intent:
 - "order": the customer names specific dishes they want.
 - "update_preferences": the customer only talks about their tastes or corrects them.
 - "forget": the customer asks you to delete what you remember about them.
+- "browse_menu": the customer wants to see the menu or part of it ("show me the menu",
+  "what desserts do you have?"). Put any course they name in request_filters.categories.
+- "request_bill": the customer has finished eating or asks for the bill ("I'm done", "check please").
 - "other": anything else (greetings, questions you cannot act on).
 
 Lasting preferences versus request filters:

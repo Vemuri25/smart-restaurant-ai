@@ -1,0 +1,142 @@
+"""Interactive terminal version of the table QR experience.
+
+    python -m app.main --customer CUST_001 --table 12
+
+Buttons (they change with the moment):
+  before ordering:  1 Browse menu · 2 Top dishes · 3 Call waiter
+  after ordering:   1 Order more · 2 Top dishes · 3 Call waiter · 4 I'm done, bill please · 5 That's all for now
+  placing an order: type y or n
+  paying the bill:  type online or cash
+Commands:  /new (new visit, memory kept)  /memory  /consent on|off  /soldout ID  /restock ID  /trace
+Leave with: exit, quit or /quit
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import uuid
+
+from app.agent import RestaurantAgent, TurnResult
+from app.presenters import ALL_SET, shortcuts
+
+
+def new_thread() -> str:
+    return "visit-" + uuid.uuid4().hex[:6]
+
+
+def ask_stars(prompt: str) -> int | None:
+    while True:
+        raw = input(prompt).strip()
+        if raw == "":
+            return None
+        if raw.isdigit() and 1 <= int(raw) <= 5:
+            return int(raw)
+        print("   Please type a number from 1 to 5, or press Enter to skip.")
+
+
+def feedback_form(agent: RestaurantAgent, customer: str, thread: str, pending: dict) -> TurnResult:
+    """Stars for each dish, then one comment and an optional photo at the end."""
+    print(f"\n⭐ {pending['message']}")
+    if input("Rate your meal now? (y/n) ").strip().lower().startswith("n"):
+        return agent.skip_feedback(customer, thread)
+    dishes = {}
+    for dish in pending["dishes"]:
+        stars = ask_stars(f"  {dish['name']}: stars 1-5 (Enter to skip): ")
+        if stars is not None:
+            dishes[dish["id"]] = {"stars": stars}
+    overall_stars = ask_stars("  Overall experience: stars 1-5 (Enter to skip): ")
+    comment = input("  Any comments about your meal? (optional): ").strip()
+    loved = [d for d, r in dishes.items() if r["stars"] >= 4]
+    if loved:
+        photo = input("  Took a photo of a dish you loved? Type the file name (Enter to skip): ").strip()
+        if photo:
+            best = max(loved, key=lambda d: dishes[d]["stars"])
+            dishes[best]["photo"] = photo
+    overall = {"stars": overall_stars, "comment": comment} if overall_stars else None
+    if not dishes and not overall:
+        return agent.skip_feedback(customer, thread)
+    return agent.submit_feedback(customer, thread, dishes, overall)
+
+
+def show(result: TurnResult) -> None:
+    print(f"\nAssistant: {result.response}")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Smart Restaurant AI ordering assistant")
+    parser.add_argument("--customer", default="CUST_001", help="guest profile id")
+    parser.add_argument("--table", default="1")
+    args = parser.parse_args()
+
+    agent = RestaurantAgent()
+    customer, thread, last = args.customer, new_thread(), None
+
+    if not agent.memory(customer).has_consent():
+        consent = input("May we remember your food preferences for your next visit? (y/n) ")
+        agent.set_memory_consent(customer, consent.strip().lower().startswith("y"))
+    print("\n" + agent.welcome(customer, args.table))
+
+    while True:
+        try:
+            has_orders = agent.has_unpaid_orders(customer, thread)
+            waiting = agent.pending(customer, thread)
+            waiting_for = waiting["type"] if waiting else None
+            text = input(f"\n{shortcuts(has_orders, waiting_for)}\nYou: ").strip()
+        except (EOFError, KeyboardInterrupt):
+            break
+        if not text:
+            continue
+        command, _, arg = text.partition(" ")
+
+        if command.lower() in ("/quit", "quit", "exit"):
+            break
+        elif command == "/new":
+            thread = new_thread()
+            print("\n[new visit started; long-term memory is kept]\n")
+            print(agent.welcome(customer, args.table))
+        elif command == "/memory":
+            mm = agent.memory(customer)
+            print(json.dumps({"consent": mm.has_consent(), "preferences": mm.get_preferences(),
+                              "recent_orders": mm.get_recent_orders()}, indent=2))
+        elif command == "/consent":
+            agent.set_memory_consent(customer, arg.strip() == "on")
+            print(f"[memory {'on' if arg.strip() == 'on' else 'off'}]")
+        elif command in ("/soldout", "/restock"):
+            agent.menu.set_available(arg.strip().upper(), command == "/restock")
+            print(f"[{arg.strip().upper()} is now {'available' if command == '/restock' else 'sold out'}]")
+        elif command == "/trace":
+            print(" -> ".join(last.trace) if last else "[nothing yet]")
+        elif waiting_for in ("order_approval", "replacement", "payment"):
+            # a y/n or online/cash question is open: the answer goes straight to it
+            last = agent.chat(customer, thread, text)
+            show(last)
+            if last.trace and last.trace[-1] in ("payment[cash]", "payment[online]"):
+                print("\n[Visit complete. Type /new to start a new visit, or exit to leave.]")
+        elif text == "1":
+            last = agent.chat(customer, thread, "Browse menu", intent="browse_menu")
+            show(last)
+        elif text == "2":
+            print("\n" + agent.top_dishes_text())
+        elif text == "5" and has_orders:
+            print("\n" + ALL_SET)
+        elif text == "3":
+            print("\n🛎  A waiter has been notified and is on the way to your table.")
+        else:
+            if text == "4" and not has_orders:
+                settled = bool(agent.session_orders(customer, thread))
+                print("\nYour bill is already settled. Type /new for a new visit." if settled
+                      else "\nYou haven't ordered anything yet. Press 1 to browse the menu.")
+                continue
+            if text == "4":
+                last = agent.chat(customer, thread, "I'm done, bill please", intent="request_bill")
+            else:
+                last = agent.chat(customer, thread, text)
+            if last.waiting_for == "feedback":
+                last = feedback_form(agent, customer, thread, last.pending)
+            show(last)
+    print("\nThank you for dining with us!")
+
+
+if __name__ == "__main__":
+    main()

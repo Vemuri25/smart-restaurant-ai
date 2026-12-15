@@ -91,6 +91,9 @@ class RestaurantNodes:
 
     # ------------------------------------------------- 2. understand (LLM call)
     def understand_request(self, state: RestaurantState, config: RunnableConfig) -> dict:
+        if state.get("forced_intent"):          # a button was pressed: no LLM needed
+            intent = state["forced_intent"]
+            return {"intent": intent, "trace": _step(state, f"understand_request[button:{intent}]")}
         try:
             u = self.llm.understand(state["user_input"], self.menu, state.get("memory_prefs", {}))
         except LLMError as exc:
@@ -183,14 +186,17 @@ class RestaurantNodes:
         exclude = set(state.get("excluded_items", []))
         filters = dict(state["effective_filters"])
 
+        alternatives_for: dict[str, list[str]] = {}
         if state["intent"] == "order":
             candidates = [c for c in state["candidates"] if c["available"]]
+            exclude |= {c["id"] for c in candidates}          # never offer what they already ordered
             for issue in state["validation"]["issues"]:
                 dish = self.menu.get_item(issue["item_id"])
                 exclude.add(dish.id)
                 similar = self._search({"cuisine": dish.cuisine, "categories": [dish.category],
                                         "dietary": "vegetarian" if dish.vegetarian else filters.get("dietary"),
                                         "spice_level": filters.get("spice_level")}, exclude)[:2]
+                alternatives_for[dish.id] = [s["id"] for s in similar]
                 candidates += [s for s in similar if s["id"] not in {c["id"] for c in candidates}]
                 names = ", ".join(s["name"] for s in similar)
                 notes.append(f"{dish.name} is unavailable right now" + (f"; similar: {names}." if names else "."))
@@ -206,6 +212,7 @@ class RestaurantNodes:
                     if candidates:
                         break
         return {"candidates": candidates, "notes": notes, "effective_filters": filters,
+                "alternatives_for": alternatives_for,
                 "trace": _step(state, f"find_alternatives[{len(candidates)} found]")}
 
     def ask_clarification(self, state: RestaurantState, config: RunnableConfig) -> dict:
@@ -227,6 +234,10 @@ class RestaurantNodes:
                                        "source": "direct"},
                     "proposed_order": proposed, "trace": _step(state, "recommend[direct]")}
 
+        # A dish the customer asked for is sold out: swap in the closest match and say so plainly.
+        if state["intent"] == "order":
+            return self._replace_unavailable(state, by_id, memory_note)
+
         prefs_used = {**state.get("memory_prefs", {}), **state.get("preference_updates", {})}
         rejected = [self.menu.get_item(i).name for i in state.get("excluded_items", [])]
         try:
@@ -244,22 +255,38 @@ class RestaurantNodes:
             ids = [c["id"] for c in balanced_pick(candidates, MAX_DISHES)]
         if not proposed:
             proposed = [{"item_id": i, "quantity": 1} for i in ids]
-        if state["intent"] == "order":
-            # keep the available dishes the customer asked for, plus one alternative
-            asked = [{"item_id": r["item_id"], "quantity": r["quantity"]} for r in state["requested_items"]
-                     if by_id.get(r["item_id"], {}).get("available")]
-            extra = [p for p in proposed if p["item_id"] not in {a["item_id"] for a in asked}][:1]
-            proposed = asked + extra
         return {"recommendation": {"ids": ids, "message": f"{memory_note} {message}".strip(), "source": source},
                 "proposed_order": proposed, "trace": _step(state, f"recommend[{source}]")}
 
+    def _replace_unavailable(self, state: RestaurantState, by_id: dict, memory_note: str) -> dict:
+        """Keep the available dishes; offer a replacement for each sold-out one (asked as y/n next)."""
+        asked = [r for r in state["requested_items"] if by_id.get(r["item_id"], {}).get("available")]
+        missing = [r for r in state["requested_items"] if r not in asked]
+        offers, notes = [], []
+        for r in missing:
+            options = [{"id": i, "name": self.menu.get_item(i).name}
+                       for i in state.get("alternatives_for", {}).get(r["item_id"], [])]
+            if options:
+                offers.append({"missing": r["name"], "quantity": r["quantity"], "options": options})
+            else:
+                notes.append(f"Sorry, {r['name']} is sold out tonight and I have nothing similar.")
+        proposed = [{"item_id": r["item_id"], "quantity": r["quantity"]} for r in asked]
+        return {"recommendation": {"ids": [p["item_id"] for p in proposed],
+                                   "message": " ".join([memory_note, *notes]).strip(),
+                                   "source": "replacement"},
+                "proposed_order": proposed, "replacement_offers": offers,
+                "trace": _step(state, "recommend[replacement]")}
+
     # ------------------------------------------------- 7. price (deterministic)
     def price_order(self, state: RestaurantState, config: RunnableConfig) -> dict:
-        bill = self.menu.price_order(state["proposed_order"])
+        course = {"appetizers": 1, "beverages": 2, "main_course": 3, "desserts": 4}
+        ordered = sorted(state["proposed_order"],
+                         key=lambda l: course.get(self.menu.get_item(l["item_id"]).category, 9))
+        bill = self.menu.price_order(ordered)
         lines = "\n".join(f"  {l['quantity']} x {l['name']}  ${l['line_total']:.2f}" for l in bill["lines"])
         message = (f"{state['recommendation']['message']}\n\nProposed order:\n{lines}\n"
                    f"  Total incl. tax: ${bill['total']:.2f}\n"
-                   "Shall I place this order? Please approve or reject.")
+                   "Shall I place this order? (y/n)")
         return {"bill": bill, "order_status": "pending_approval",
                 "recommendation": {**state["recommendation"], "message": message},
                 "messages": [{"role": "assistant", "content": message}],
@@ -295,11 +322,14 @@ class RestaurantNodes:
         order = self.orders.submit(customer_id, thread_id, bill)
         self._memory(config).record_order(order["order_id"], [l["name"] for l in bill["lines"]], thread_id)
         self.feedback.register_order(order["order_id"], customer_id, [l["item_id"] for l in bill["lines"]])
+        extra = {"thread_orders": [order["order_id"]]}
         lines = "\n".join(f"  {l['quantity']} x {l['name']}  ${l['line_total']:.2f}" for l in bill["lines"])
         text = (f"Order {order['order_id']} placed and sent to: {', '.join(sorted(order['station_tickets']))}.\n"
                 f"{lines}\n  Subtotal ${bill['subtotal']:.2f} + tax ${bill['tax']:.2f} = ${bill['total']:.2f}\n"
-                "Starters and drinks come first, then mains, then desserts. Enjoy your meal!")
-        return _reply(state, "submit_order", text, order_status="submitted", order_id=order["order_id"])
+                "Starters and drinks come first, then mains, then desserts.\n\n"
+                "Would you like to order anything else, or are you all set?")
+        return _reply(state, "submit_order", text, order_status="submitted",
+                      order_id=order["order_id"], **extra)
 
     def handle_rejection(self, state: RestaurantState, config: RunnableConfig) -> dict:
         rejected = [l["item_id"] for l in state["proposed_order"]]
@@ -323,6 +353,10 @@ class RestaurantNodes:
             return "confirm_preferences"
         if state["intent"] in ("recommend", "order"):
             return "menu_lookup"
+        if state["intent"] == "browse_menu":
+            return "show_menu"
+        if state["intent"] == "request_bill":
+            return "collect_feedback"
         return "general_reply"
 
     @staticmethod

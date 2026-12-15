@@ -62,7 +62,8 @@ class RequestedItem(BaseModel):
 
 
 class Understanding(BaseModel):
-    intent: Literal["recommend", "order", "update_preferences", "forget", "other"]
+    intent: Literal["recommend", "order", "browse_menu", "request_bill",
+                    "update_preferences", "forget", "other"]
     preference_updates: PreferenceUpdates = Field(default_factory=PreferenceUpdates)
     request_filters: RequestFilters = Field(default_factory=RequestFilters)
     requested_items: list[RequestedItem] = Field(default_factory=list)

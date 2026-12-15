@@ -31,9 +31,22 @@ class OrderBoard:
             "customer_id": customer_id, "thread_id": thread_id,
             "created_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
             "bill": bill, "station_tickets": tickets, "status": "submitted",
+            "payment": None,                # None until paid: "cash_requested" | "online"
         }
         self.orders.append(order)
         return order
+
+    def unpaid(self, order_ids: list[str]) -> list[dict]:
+        return [o for o in self.orders if o["order_id"] in order_ids and o["payment"] is None]
+
+    def mark_paid(self, order_ids: list[str], method: str) -> str:
+        """Record the payment method for these orders and return a receipt number."""
+        receipt = "PAY-" + uuid.uuid4().hex[:8].upper()
+        for order in self.orders:
+            if order["order_id"] in order_ids:
+                order["payment"] = method
+                order["receipt"] = receipt
+        return receipt
 
     def for_customer(self, customer_id: str) -> list[dict]:
         return [o for o in self.orders if o["customer_id"] == customer_id]

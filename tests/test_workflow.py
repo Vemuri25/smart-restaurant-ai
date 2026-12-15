@@ -17,6 +17,7 @@ SCRIPT = {
         understanding("order", items=[{"name": "Butter Chicken", "quantity": 1},
                                       {"name": "Mango Lassi", "quantity": 2}]),
     "I'll have the Gulab Jamun": understanding("order", items=[{"name": "Gulab Jamun", "quantity": 1}]),
+    "I'll have the Butter Chicken": understanding("order", items=[{"name": "Butter Chicken", "quantity": 1}]),
     "A vegan Chinese dessert please":
         understanding("recommend", filters={"cuisine": "Chinese", "dietary": "vegan", "categories": ["desserts"]}),
     "I'll have the Dragon Steak": understanding("order", items=[{"name": "Dragon Steak", "quantity": 1}]),
@@ -102,14 +103,45 @@ def test_rejected_dishes_are_excluded_in_the_same_thread_only(agent):
     assert other.state["excluded_items"] == []
 
 
-def test_unavailable_dish_takes_the_alternative_route(agent):
+def test_unavailable_dish_asks_before_replacing(agent):
     r = agent.chat(C, "t1", "I'd like Butter Chicken and 2 Mango Lassi")
-    assert "check_availability[invalid]" in r.trace
-    assert any(t.startswith("find_alternatives") for t in r.trace)
-    ids = [l["item_id"] for l in r.state["proposed_order"]]
-    assert "M002" not in ids                                    # Butter Chicken is never ordered
-    assert {"item_id": "B001", "quantity": 2} in r.state["proposed_order"]
-    assert "unavailable" in " ".join(r.state["notes"])
+    assert "check_availability[invalid]" in r.trace and r.trace[-1] == "recommend[replacement]"
+    assert r.waiting_for == "replacement"                         # nothing swapped yet
+    assert "Butter Chicken is sold out" in r.response and "(y/n)" in r.response
+    assert r.state["proposed_order"] == [{"item_id": "B001", "quantity": 2}]
+    assert agent.order_board.orders == []
+
+
+def test_yes_adds_the_replacement_then_asks_for_order_approval(agent):
+    r = agent.chat(C, "t1", "I'd like Butter Chicken and 2 Mango Lassi")
+    offered = r.pending["offer"]["options"][0]
+    r = agent.chat(C, "t1", "y")
+    assert r.waiting_for == "order_approval"
+    assert {"item_id": offered["id"], "quantity": 1} in r.state["proposed_order"]
+    assert "M002" not in [l["item_id"] for l in r.state["proposed_order"]]
+    assert f"Added {offered['name']} in place of Butter Chicken" in r.response
+
+
+def test_guest_can_pick_the_second_option_by_name(agent):
+    r = agent.chat(C, "t1", "I'll have the Butter Chicken")
+    second = r.pending["offer"]["options"][1]
+    r = agent.chat(C, "t1", second["name"].lower())
+    assert r.state["proposed_order"] == [{"item_id": second["id"], "quantity": 1}]
+
+
+def test_no_keeps_the_rest_of_the_order(agent):
+    agent.chat(C, "t1", "I'd like Butter Chicken and 2 Mango Lassi")
+    r = agent.chat(C, "t1", "n")
+    assert r.waiting_for == "order_approval"
+    assert r.state["proposed_order"] == [{"item_id": "B001", "quantity": 2}]
+    assert "I left out Butter Chicken" in r.response
+
+
+def test_no_when_nothing_else_was_ordered(agent):
+    agent.chat(C, "t1", "I'll have the Butter Chicken")
+    r = agent.chat(C, "t1", "no thanks")
+    assert r.waiting_for is None and r.trace[-1] == "nothing_to_order"
+    assert "Nothing has been ordered" in r.response and agent.order_board.orders == []
 
 
 def test_dish_selling_out_during_approval_blocks_the_order(agent):

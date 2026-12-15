@@ -1,10 +1,11 @@
 """RestaurantAgent: one object that owns the graph, thread state and long-term memory.
 
-The CLI, the demo script, the tests and (later) the web interface all use this.
+The terminal chat, the demo script, the tests and (later) the web interface all use this.
 """
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -15,18 +16,26 @@ from langgraph.types import Command
 
 from app.agents.llm import RestaurantLLM
 from app.memory import MemoryManager
+from app.presenters import format_menu, format_top_dishes, format_welcome
 from app.tools.feedback_tool import FeedbackTool
 from app.tools.menu_tool import MenuTool
 from app.tools.order_board import OrderBoard
 from app.workflows.graph import build_graph
-from app.workflows.nodes import RestaurantNodes
+from app.workflows.session_nodes import SessionNodes
+
+SKIP = re.compile(r"^\s*(skip|no|no thanks|not now|later)\b", re.I)
 
 
 @dataclass
 class TurnResult:
     response: str
-    awaiting_approval: bool
+    waiting_for: str | None          # None | "order_approval" | "replacement" | "feedback" | "payment"
     state: dict = field(repr=False)
+    pending: dict | None = None      # the interrupt payload (e.g. dishes to rate)
+
+    @property
+    def awaiting_approval(self) -> bool:
+        return self.waiting_for == "order_approval"
 
     @property
     def trace(self) -> list[str]:
@@ -42,9 +51,10 @@ class RestaurantAgent:
         self.checkpointer = InMemorySaver()            # thread-specific state
         self.order_board = OrderBoard()
         self.feedback = FeedbackTool(self.store, self.menu)
-        self.nodes = RestaurantNodes(self.llm, self.menu, self.order_board, self.feedback)
+        self.nodes = SessionNodes(self.llm, self.menu, self.order_board, self.feedback)
         self.graph = build_graph(self.nodes, self.checkpointer, self.store)
 
+    # ------------------------------------------------------------- helpers
     @staticmethod
     def _config(customer_id: str, thread_id: str) -> dict:
         return {"configurable": {"customer_id": customer_id, "thread_id": thread_id}}
@@ -55,22 +65,69 @@ class RestaurantAgent:
     def set_memory_consent(self, customer_id: str, consent: bool) -> None:
         self.memory(customer_id).set_consent(consent)
 
-    def awaiting_approval(self, customer_id: str, thread_id: str) -> bool:
+    def pending(self, customer_id: str, thread_id: str) -> dict | None:
+        """The question the graph is paused on in this thread, if any."""
         snapshot = self.graph.get_state(self._config(customer_id, thread_id))
-        return any(task.interrupts for task in snapshot.tasks)
+        for task in snapshot.tasks:
+            if task.interrupts:
+                return task.interrupts[0].value
+        return None
 
-    def chat(self, customer_id: str, thread_id: str, message: str) -> TurnResult:
-        """Send a customer message. If an order is waiting for approval in this
-        thread, the message is treated as the answer to it."""
-        if self.awaiting_approval(customer_id, thread_id):
-            return self.answer_approval(customer_id, thread_id, message)
+    def session_orders(self, customer_id: str, thread_id: str) -> list[str]:
+        """Order ids placed during this visit (thread)."""
+        return self.graph.get_state(self._config(customer_id, thread_id)).values.get("thread_orders", [])
+
+    def has_unpaid_orders(self, customer_id: str, thread_id: str) -> bool:
+        return bool(self.order_board.unpaid(self.session_orders(customer_id, thread_id)))
+
+    def awaiting_approval(self, customer_id: str, thread_id: str) -> bool:
+        p = self.pending(customer_id, thread_id)
+        return bool(p and p["type"] == "order_approval")
+
+    # ------------------------------------------------------- screens (no LLM)
+    def welcome(self, customer_id: str, table: str = "1") -> str:
+        mm = self.memory(customer_id)
+        prefs = mm.get_preference_values() if mm.has_consent() else None
+        return format_welcome(self.menu, self.feedback, table, prefs)
+
+    def menu_text(self, categories: list[str] | None = None) -> str:
+        return format_menu(self.menu, categories)
+
+    def top_dishes_text(self) -> str:
+        return format_top_dishes(self.feedback)
+
+    # ------------------------------------------------------------ talking
+    def chat(self, customer_id: str, thread_id: str, message: str, intent: str | None = None) -> TurnResult:
+        """Send a customer message. `intent` is set by buttons (e.g. "browse_menu",
+        "request_bill") so no LLM call is needed. If the graph is paused on a
+        question in this thread, the message answers that question."""
+        waiting = self.pending(customer_id, thread_id)
+        if waiting and waiting["type"] in ("order_approval", "replacement", "payment"):
+            return self._resume(customer_id, thread_id, message)
+        if waiting and waiting["type"] == "feedback":
+            if SKIP.search(message):
+                return self._resume(customer_id, thread_id, {"skip": True})
+            config = self._config(customer_id, thread_id)
+            return TurnResult("Please rate your dishes with the feedback form, or type 'skip'.",
+                              "feedback", dict(self.graph.get_state(config).values), waiting)
         config = self._config(customer_id, thread_id)
-        self.graph.invoke({"user_input": message}, config)
+        self.graph.invoke({"user_input": message, "forced_intent": intent}, config)
         return self._result(config)
 
     def answer_approval(self, customer_id: str, thread_id: str, answer: Any) -> TurnResult:
+        return self._resume(customer_id, thread_id, answer)
+
+    def submit_feedback(self, customer_id: str, thread_id: str, dishes: dict[str, dict],
+                        overall: dict | None = None) -> TurnResult:
+        """dishes: {"M001": {"stars": 5, "comment": "...", "photo": "..."}}; overall: {"stars": 4}"""
+        return self._resume(customer_id, thread_id, {"dishes": dishes, "overall": overall})
+
+    def skip_feedback(self, customer_id: str, thread_id: str) -> TurnResult:
+        return self._resume(customer_id, thread_id, {"skip": True})
+
+    def _resume(self, customer_id: str, thread_id: str, value: Any) -> TurnResult:
         config = self._config(customer_id, thread_id)
-        self.graph.invoke(Command(resume=answer), config)
+        self.graph.invoke(Command(resume=value), config)
         return self._result(config)
 
     def _result(self, config: dict) -> TurnResult:
@@ -78,5 +135,6 @@ class RestaurantAgent:
         state = dict(snapshot.values)
         interrupts = [i for task in snapshot.tasks for i in task.interrupts]
         if interrupts:
-            return TurnResult(interrupts[0].value["message"], True, state)
-        return TurnResult(state.get("response", ""), False, state)
+            payload = interrupts[0].value
+            return TurnResult(payload["message"], payload["type"], state, payload)
+        return TurnResult(state.get("response", ""), None, state)
