@@ -1,6 +1,7 @@
 """Interactive terminal version of the table QR experience.
 
-    python -m app.main --customer CUST_001 --table 12
+    python -m app.main --customer CUST_001 --table 12          # memory saved in data/restaurant.db
+    python -m app.main --customer CUST_001 --memory-only       # nothing saved after you exit
 
 Buttons (they change with the moment):
   before ordering:  1 Browse menu · 2 Top dishes · 3 Call waiter
@@ -19,6 +20,7 @@ import uuid
 
 from app.agent import RestaurantAgent, TurnResult
 from app.presenters import ALL_SET, shortcuts
+from app.storage import DEFAULT_DB_PATH
 
 
 def new_thread() -> str:
@@ -67,9 +69,12 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Smart Restaurant AI ordering assistant")
     parser.add_argument("--customer", default="CUST_001", help="guest profile id")
     parser.add_argument("--table", default="1")
+    parser.add_argument("--db", default=str(DEFAULT_DB_PATH), help="SQLite file for memory and orders")
+    parser.add_argument("--memory-only", action="store_true", help="keep nothing after exit")
     args = parser.parse_args()
 
-    agent = RestaurantAgent()
+    agent = RestaurantAgent(db_path=None if args.memory_only else args.db)
+    print("[memory: this session only]" if args.memory_only else f"[memory saved in {args.db}]")
     customer, thread, last = args.customer, new_thread(), None
 
     if not agent.memory(customer).has_consent():
@@ -135,6 +140,7 @@ def main() -> None:
             if last.waiting_for == "feedback":
                 last = feedback_form(agent, customer, thread, last.pending)
             show(last)
+    agent.close()
     print("\nThank you for dining with us!")
 
 

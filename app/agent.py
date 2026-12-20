@@ -9,14 +9,16 @@ import re
 from dataclasses import dataclass, field
 from typing import Any
 
+from pathlib import Path
+
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.store.base import BaseStore
-from langgraph.store.memory import InMemoryStore
 from langgraph.types import Command
 
 from app.agents.llm import RestaurantLLM
 from app.memory import MemoryManager
 from app.presenters import format_menu, format_top_dishes, format_welcome
+from app.storage import Storage, open_storage
 from app.tools.feedback_tool import FeedbackTool
 from app.tools.menu_tool import MenuTool
 from app.tools.order_board import OrderBoard
@@ -44,15 +46,25 @@ class TurnResult:
 
 class RestaurantAgent:
     def __init__(self, llm: RestaurantLLM | None = None, menu: MenuTool | None = None,
-                 store: BaseStore | None = None):
+                 store: BaseStore | None = None, db_path: str | Path | None = None):
+        """db_path=None keeps everything in memory (tests); a path stores it in SQLite."""
         self.menu = menu or MenuTool()
         self.llm = llm or RestaurantLLM()
-        self.store = store or InMemoryStore()          # long-term memory (cross-thread)
-        self.checkpointer = InMemorySaver()            # thread-specific state
-        self.order_board = OrderBoard()
+        if store is not None:
+            self.storage = Storage(store, InMemorySaver())
+        else:
+            self.storage = open_storage(db_path)
+        self.store = self.storage.store                # long-term memory (cross-thread)
+        self.checkpointer = self.storage.checkpointer  # thread-specific state
+        self.order_board = OrderBoard(self.store)
         self.feedback = FeedbackTool(self.store, self.menu)
+        self.feedback.reload_live_ratings()            # ratings saved before a restart
         self.nodes = SessionNodes(self.llm, self.menu, self.order_board, self.feedback)
         self.graph = build_graph(self.nodes, self.checkpointer, self.store)
+
+    def close(self) -> None:
+        """Close the database connections (SQLite storage only)."""
+        self.storage.close()
 
     # ------------------------------------------------------------- helpers
     @staticmethod

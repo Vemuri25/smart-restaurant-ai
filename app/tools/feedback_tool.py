@@ -140,6 +140,15 @@ class FeedbackTool:
                 "new_reviews": n, "new_average": round(total / n, 2) if n else None,
                 "photos": sum(1 for r in reviews if r["photo"])}
 
+    def reload_live_ratings(self) -> int:
+        """After a restart, re-apply stored ratings to the menu. Returns dishes updated."""
+        updated = 0
+        for item in self.menu.all_items():
+            if self.dish_reviews(item.id):
+                self._refresh_live_rating(item.id)
+                updated += 1
+        return updated
+
     def _refresh_live_rating(self, dish_id: str) -> None:
         score = self.dish_score(dish_id)
         _, base_count = self.menu.base_rating(dish_id)
