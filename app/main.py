@@ -4,11 +4,12 @@
     python -m app.main --customer CUST_001 --memory-only       # nothing saved after you exit
 
 Buttons (they change with the moment):
-  before ordering:  1 Browse menu · 2 Top dishes · 3 Call waiter
-  after ordering:   1 Order more · 2 Top dishes · 3 Call waiter · 4 I'm done, bill please · 5 That's all for now
+  before ordering:  1 Menu · 2 Call waiter · 3 My previous orders (returning guests)
+  after ordering:   1 Order more · 2 Call waiter · 3 My previous orders · 4 I'm done, bill please · 5 That's all for now
   placing an order: type y or n
   paying the bill:  type online or cash
 Commands:  /new (new visit, memory kept)  /memory  /consent on|off  /soldout ID  /restock ID  /trace
+           /peek GUEST_ID  (try to read another guest's orders: shows the access check)
 Leave with: exit, quit or /quit
 """
 
@@ -18,8 +19,9 @@ import argparse
 import json
 import uuid
 
+from app.access import AccessDenied, Principal
 from app.agent import RestaurantAgent, TurnResult
-from app.presenters import ALL_SET, shortcuts
+from app.presenters import ALL_SET, format_previous_orders, shortcuts
 from app.storage import DEFAULT_DB_PATH
 
 
@@ -61,6 +63,17 @@ def feedback_form(agent: RestaurantAgent, customer: str, thread: str, pending: d
     return agent.submit_feedback(customer, thread, dishes, overall)
 
 
+def show_history(agent: RestaurantAgent, customer: str) -> None:
+    """[3] My previous orders: newest first, five at a time."""
+    offset = 0
+    while True:
+        page, total = agent.previous_orders(customer, offset=offset)
+        print("\n" + format_previous_orders(page, total, offset))
+        if offset + len(page) >= total or input("> ").strip().lower() != "m":
+            return
+        offset += len(page)
+
+
 def show(result: TurnResult) -> None:
     print(f"\nAssistant: {result.response}")
 
@@ -75,10 +88,10 @@ def main() -> None:
 
     agent = RestaurantAgent(db_path=None if args.memory_only else args.db)
     print("[memory: this session only]" if args.memory_only else f"[memory saved in {args.db}]")
-    customer, thread, last = args.customer, new_thread(), None
+    customer, thread, last = Principal.guest(args.customer).user_id, new_thread(), None
 
     if not agent.memory(customer).has_consent():
-        consent = input("May we remember your food preferences for your next visit? (y/n) ")
+        consent = input("Save your orders and preferences for your next visit? (y/n) ")
         agent.set_memory_consent(customer, consent.strip().lower().startswith("y"))
     print("\n" + agent.welcome(customer, args.table))
 
@@ -87,7 +100,8 @@ def main() -> None:
             has_orders = agent.has_unpaid_orders(customer, thread)
             waiting = agent.pending(customer, thread)
             waiting_for = waiting["type"] if waiting else None
-            text = input(f"\n{shortcuts(has_orders, waiting_for)}\nYou: ").strip()
+            has_history = agent.previous_orders(customer, limit=1)[1] > 0
+            text = input(f"\n{shortcuts(has_orders, waiting_for, has_history)}\nYou: ").strip()
         except (EOFError, KeyboardInterrupt):
             break
         if not text:
@@ -110,6 +124,12 @@ def main() -> None:
         elif command in ("/soldout", "/restock"):
             agent.menu.set_available(arg.strip().upper(), command == "/restock")
             print(f"[{arg.strip().upper()} is now {'available' if command == '/restock' else 'sold out'}]")
+        elif command == "/peek":
+            try:
+                page, total = agent.previous_orders(arg.strip(), requester=customer)
+                print(format_previous_orders(page, total, 0))
+            except (AccessDenied, ValueError) as exc:
+                print(f"\n⛔ Access denied: {exc}")
         elif command == "/trace":
             print(" -> ".join(last.trace) if last else "[nothing yet]")
         elif waiting_for in ("order_approval", "replacement", "payment"):
@@ -122,11 +142,14 @@ def main() -> None:
             last = agent.chat(customer, thread, "Browse menu", intent="browse_menu")
             show(last)
         elif text == "2":
-            print("\n" + agent.top_dishes_text())
+            print("\n🛎  A waiter has been notified and is on the way to your table.")
+        elif text == "3":
+            if has_history:
+                show_history(agent, customer)
+            else:
+                print("\nNo saved orders yet. Your orders appear here on your next visit.")
         elif text == "5" and has_orders:
             print("\n" + ALL_SET)
-        elif text == "3":
-            print("\n🛎  A waiter has been notified and is on the way to your table.")
         else:
             if text == "4" and not has_orders:
                 settled = bool(agent.session_orders(customer, thread))

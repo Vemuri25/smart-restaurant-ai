@@ -15,6 +15,7 @@ from langchain_core.runnables import RunnableConfig
 from langgraph.config import get_store
 from langgraph.types import interrupt
 
+from app.access import Principal, ScopedStore
 from app.agents.llm import LLMError, RestaurantLLM
 from app.memory import MemoryManager
 from app.tools.feedback_tool import FeedbackTool
@@ -68,7 +69,9 @@ class RestaurantNodes:
 
     def _memory(self, config: RunnableConfig) -> MemoryManager:
         customer_id, _ = _ids(config)
-        return MemoryManager(get_store(), customer_id, self.menu.cuisines())
+        # The session can only reach the private memory of the guest it belongs to.
+        scoped = ScopedStore(get_store(), Principal.guest(customer_id))
+        return MemoryManager(scoped, Principal.guest(customer_id).user_id, self.menu.cuisines())
 
     # ----------------------------------------------------------- 1. load memory
     def load_memory(self, state: RestaurantState, config: RunnableConfig) -> dict:
@@ -320,7 +323,10 @@ class RestaurantNodes:
 
         bill = state["bill"]
         order = self.orders.submit(customer_id, thread_id, bill)
-        self._memory(config).record_order(order["order_id"], [l["name"] for l in bill["lines"]], thread_id)
+        self._memory(config).record_order(
+            order["order_id"], [l["name"] for l in bill["lines"]], thread_id,
+            lines=[{"item_id": l["item_id"], "name": l["name"], "quantity": l["quantity"]} for l in bill["lines"]],
+            total=bill["total"])
         self.feedback.register_order(order["order_id"], customer_id, [l["item_id"] for l in bill["lines"]])
         extra = {"thread_orders": [order["order_id"]]}
         lines = "\n".join(f"  {l['quantity']} x {l['name']}  ${l['line_total']:.2f}" for l in bill["lines"])

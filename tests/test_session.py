@@ -34,7 +34,7 @@ def test_welcome_shows_top_dishes_for_a_new_guest(agent):
     text = agent.welcome("NEW_GUEST", table="12")
     assert "Table 12" in text and "Top dishes tonight" in text
     assert "Picked for you" not in text                      # no history yet
-    assert "Browse menu" in text
+    assert "[1] Menu" in text and "[2] Call waiter" in text
 
 
 def test_welcome_back_shows_personal_picks(agent):
@@ -134,7 +134,7 @@ def test_after_ordering_the_guest_is_asked_what_next(agent):
     r = order_and_eat(agent)
     assert "anything else, or are you all set?" in r.response
     menu = shortcuts(True)
-    assert "[1] Order more" in menu and "[3] Call waiter" in menu and "[5] That's all for now" in menu
+    assert "[1] Order more" in menu and "[2] Call waiter" in menu and "[5] That's all for now" in menu
 
 
 # ---------------------------------------------------------------- payment
@@ -193,4 +193,4 @@ def test_n_rejects_and_brings_back_the_buttons(agent):
     agent.chat(C, "t2", "I love Indian food, medium spicy. Recommend dinner?")
     r = agent.chat(C, "t2", "n")
     assert r.state["order_status"] == "rejected" and r.waiting_for is None
-    assert shortcuts(agent.has_unpaid_orders(C, "t2"), r.waiting_for).startswith("[1] Browse menu")
+    assert shortcuts(agent.has_unpaid_orders(C, "t2"), r.waiting_for).startswith("[1] Menu")

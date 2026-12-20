@@ -15,6 +15,7 @@ from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.store.base import BaseStore
 from langgraph.types import Command
 
+from app.access import Principal, ScopedStore
 from app.agents.llm import RestaurantLLM
 from app.memory import MemoryManager
 from app.presenters import format_menu, format_top_dishes, format_welcome
@@ -71,8 +72,17 @@ class RestaurantAgent:
     def _config(customer_id: str, thread_id: str) -> dict:
         return {"configurable": {"customer_id": customer_id, "thread_id": thread_id}}
 
-    def memory(self, customer_id: str) -> MemoryManager:
-        return MemoryManager(self.store, customer_id, self.menu.cuisines())
+    def memory(self, customer_id: str, requester: str | None = None) -> MemoryManager:
+        """Private memory of `customer_id`, as seen by `requester` (default: the guest themself).
+        Reading another guest's memory raises AccessDenied."""
+        owner = Principal.guest(customer_id)
+        who = Principal.of(requester) if requester else owner
+        return MemoryManager(ScopedStore(self.store, who), owner.user_id, self.menu.cuisines())
+
+    def previous_orders(self, customer_id: str, requester: str | None = None,
+                        offset: int = 0, limit: int = 5) -> tuple[list[dict], int]:
+        """A page of the guest's own order history, newest first."""
+        return self.memory(customer_id, requester).get_order_history(offset, limit)
 
     def set_memory_consent(self, customer_id: str, consent: bool) -> None:
         self.memory(customer_id).set_consent(consent)

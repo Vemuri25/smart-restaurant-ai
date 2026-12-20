@@ -92,11 +92,11 @@ def test_no_consent_means_nothing_is_stored(store):
     assert guest.record_order("ORD-1", ["Kulfi"], "thread_001") is False
 
 
-def test_order_history_keeps_dish_names_only(mm):
-    mm.record_order("ORD-1", ["Chicken Biryani", "Mango Lassi"], "thread_001")
+def test_order_history_keeps_no_payment_details(mm):
+    mm.record_order("ORD-1", ["Chicken Biryani", "Mango Lassi"], "thread_001", total=22.66)
     order = mm.get_recent_orders()[0]
     assert order["dishes"] == ["Chicken Biryani", "Mango Lassi"]
-    assert set(order) == {"order_id", "dishes", "created_at", "source_thread"}
+    assert set(order) == {"order_id", "dishes", "lines", "total", "created_at", "created_ns", "source_thread"}
 
 
 def test_forget_all_deletes_everything_and_turns_memory_off(mm):

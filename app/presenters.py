@@ -13,26 +13,29 @@ TITLES = {"appetizers": "APPETIZERS", "main_course": "MAIN COURSE",
           "beverages": "BEVERAGES", "desserts": "DESSERTS"}
 CHILLI = {"mild": "🌶️", "medium": "🌶️🌶️", "hot": "🌶️🌶️🌶️"}
 
-SHORTCUTS = "[1] Browse menu   [2] Top dishes   [3] Call waiter"
-AFTER_ORDER_SHORTCUTS = ("[1] Order more   [2] Top dishes   [3] Call waiter\n"
+SHORTCUTS = "[1] Menu   [2] Call waiter"
+HISTORY_SHORTCUT = "   [3] My previous orders"
+AFTER_ORDER_SHORTCUTS = ("[1] Order more   [2] Call waiter{history}\n"
                          "[4] I'm done, bill please   [5] That's all for now")
 ALL_SET = ("👍 Enjoy your meal! Your food is on its way.\n"
-           "Press [1] if you want to add something, [3] if you need help, "
+           "Press [1] if you want to add something, [2] if you need help, "
            "or [4] when you are ready for the bill.")
 PAYMENT_SHORTCUTS = "Type: online   or   cash"
 APPROVAL_SHORTCUTS = "Type: y (place the order)   or   n (change it)"
 REPLACEMENT_SHORTCUTS = "Type: y (yes, add it)   or   n (no thanks)"
 
 
-def shortcuts(has_orders: bool, waiting_for: str | None = None) -> str:
-    """Buttons depend on the moment: a question is waiting, before ordering, or after ordering."""
+def shortcuts(has_orders: bool, waiting_for: str | None = None, has_history: bool = False) -> str:
+    """Buttons depend on the moment: a question is waiting, before ordering, or after ordering.
+    [3] My previous orders only appears for returning guests who have saved orders."""
     if waiting_for == "order_approval":
         return APPROVAL_SHORTCUTS
     if waiting_for == "payment":
         return PAYMENT_SHORTCUTS
     if waiting_for == "replacement":
         return REPLACEMENT_SHORTCUTS
-    return AFTER_ORDER_SHORTCUTS if has_orders else SHORTCUTS
+    history = HISTORY_SHORTCUT if has_history else ""
+    return AFTER_ORDER_SHORTCUTS.format(history=history) if has_orders else SHORTCUTS + history
 
 
 def format_menu(menu: MenuTool, categories: list[str] | None = None, vegetarian_only: bool = False) -> str:
@@ -73,6 +76,21 @@ def format_welcome(menu: MenuTool, feedback: FeedbackTool, table: str,
             lines.append("")
     lines.append(format_top_dishes(feedback))
     lines += ["", SHORTCUTS, "Or just tell me what you feel like eating."]
+    return "\n".join(lines)
+
+
+def format_previous_orders(orders: list[dict], total: int, offset: int) -> str:
+    if not orders:
+        return "📜 You have no saved orders yet."
+    lines = ["📜 Your previous orders (newest first)"]
+    for o in orders:
+        dishes = ", ".join(f"{l['name']}" + (f" ×{l['quantity']}" if l.get("quantity", 1) > 1 else "")
+                           for l in o.get("lines", []))
+        amount = f"${o['total']:.2f}" if o.get("total") is not None else ""
+        lines.append(f"  {o['created_at'][:10]}  {dishes:<58} {amount}")
+    shown_to = offset + len(orders)
+    more = "   [m] more" if shown_to < total else ""
+    lines.append(f"  showing {offset + 1}-{shown_to} of {total}{more}   [b] back")
     return "\n".join(lines)
 
 

@@ -17,6 +17,7 @@ Memory policy:
 from __future__ import annotations
 
 import re
+import time
 from datetime import datetime, timezone
 from typing import Any
 
@@ -153,15 +154,25 @@ class MemoryManager:
                 report["saved"].append({"field": field, "value": value})
         return report
 
-    def record_order(self, order_id: str, dish_names: list[str], thread_id: str) -> bool:
-        """Keep dish names only: no prices paid, no payment data."""
+    def record_order(self, order_id: str, dish_names: list[str], thread_id: str,
+                     lines: list[dict] | None = None, total: float | None = None) -> bool:
+        """Save an order to this guest's private history (with consent).
+        Keeps dishes, quantities and the total; never card or payment details."""
         if not self.has_consent():
             return False
         self.store.put(self._ns("orders"), order_id, {
             "order_id": order_id, "dishes": dish_names,
-            "created_at": now(), "source_thread": thread_id,
+            "lines": lines or [{"name": n, "quantity": 1} for n in dish_names],
+            "total": total, "created_at": now(), "created_ns": time.time_ns(),
+            "source_thread": thread_id,
         })
         return True
+
+    def get_order_history(self, offset: int = 0, limit: int = 5) -> tuple[list[dict], int]:
+        """This guest's orders, newest first, one page at a time. Returns (page, total count)."""
+        orders = [item.value for item in self.store.search(self._ns("orders"), limit=100_000)]
+        orders.sort(key=lambda o: o.get("created_ns", 0), reverse=True)
+        return orders[offset:offset + limit], len(orders)
 
     def forget_all(self) -> int:
         """Delete every preference and order record, and turn memory off."""
