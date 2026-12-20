@@ -16,6 +16,7 @@ from langgraph.store.base import BaseStore
 from langgraph.types import Command
 
 from app.access import Principal, ScopedStore
+from app.clock import Clock
 from app.agents.llm import RestaurantLLM
 from app.memory import MemoryManager
 from app.presenters import format_menu, format_top_dishes, format_welcome
@@ -23,6 +24,7 @@ from app.storage import Storage, open_storage
 from app.tools.feedback_tool import FeedbackTool
 from app.tools.menu_tool import MenuTool
 from app.tools.order_board import OrderBoard
+from app.tools.specials_board import SpecialsBoard
 from app.workflows.graph import build_graph
 from app.workflows.session_nodes import SessionNodes
 
@@ -58,6 +60,12 @@ class RestaurantAgent:
         self.store = self.storage.store                # long-term memory (cross-thread)
         self.checkpointer = self.storage.checkpointer  # thread-specific state
         self.order_board = OrderBoard(self.store)
+        # The Waiter agent reads the specials the Menu agent published. As the "waiter" principal it
+        # can count portions sold, but it can never write a special or read a guest's private memory.
+        waiter = ScopedStore(self.store, Principal.waiter())
+        self.clock = Clock(waiter)
+        self.specials = SpecialsBoard(waiter, self.clock)
+        self.menu.attach_specials(self.specials)
         self.feedback = FeedbackTool(self.store, self.menu)
         self.feedback.reload_live_ratings()            # ratings saved before a restart
         self.nodes = SessionNodes(self.llm, self.menu, self.order_board, self.feedback)

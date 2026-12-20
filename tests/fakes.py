@@ -30,3 +30,25 @@ class FakeLLM:
         return Recommendation(recommended_ids=ids,
                               proposed_order=[{"item_id": i, "quantity": 1} for i in ids],
                               message="Here are my picks for you.")
+
+
+class FakeMenuLLM:
+    """Stand-in for the Menu agent's LLM: read_note() looks the manager's note up in a script."""
+
+    def __init__(self, script: dict, fail=False):
+        self.script = script
+        self.fail = fail
+        self.calls = []
+
+    def read_note(self, note, menu, current_specials):
+        from app.agents.menu_llm import ManagerRequest
+
+        if self.fail:
+            raise LLMError("simulated outage")
+        self.calls.append({"note": note, "current": current_specials})
+        return ManagerRequest.model_validate(self.script[note])
+
+
+def special(name, **fields):
+    """One special as the Menu agent's LLM would return it (unknown fields stay None)."""
+    return {"name": name, **fields}

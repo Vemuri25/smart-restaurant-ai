@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from app.tools.feedback_tool import FeedbackTool
 from app.tools.menu_tool import SPICE_WORD, MenuTool
+from app.tools.specials_board import LOW_STOCK, WINDOW_TITLES
 
 # Menu sections in the order guests read them: (title, category, vegetarian filter)
 SECTIONS = [("APPETIZERS", "appetizers", None),
@@ -43,12 +44,39 @@ def shortcuts(has_orders: bool, waiting_for: str | None = None, has_history: boo
     return AFTER_ORDER_SHORTCUTS.format(history=history) if has_orders else SHORTCUTS + history
 
 
+def format_specials(menu: MenuTool, vegetarian_only: bool = False) -> list[str]:
+    """Specials the manager approved for now, grouped by window (weekend, tonight...). Empty if none."""
+    board = menu.specials
+    if board is None:
+        return []
+    lines: list[str] = []
+    for window, title in WINDOW_TITLES.items():
+        records = [r for r in board.on_menu() if r["window"] == window
+                   and (r["vegetarian"] or not vegetarian_only)]
+        if not records:
+            continue
+        lines.append(f"\n⭐ {title}")
+        for r in records:
+            item = menu.get_item(r["special_id"])
+            left = board.portions_left(r)
+            diet = "vegan" if item.vegan else "veg" if item.vegetarian else ""
+            adjust = "l/m/h" if item.spice_adjustable else ""
+            if not item.available:
+                right = "SOLD OUT"
+            else:
+                right = f"${item.price:>6.2f}" + (f"  only {left} left" if left is not None and left <= LOW_STOCK else "")
+            lines.append(f"  {item.name:<24} {CHILLI[item.spice_level]:<8} {diet:<6} {adjust:<6} {right}")
+    return lines
+
+
 def format_menu(menu: MenuTool, categories: list[str] | None = None, vegetarian_only: bool = False) -> str:
     lines = [f"📖 {menu.restaurant}: {'Menu' if categories else 'Full Menu'}"]
+    if not categories:
+        lines += format_specials(menu, vegetarian_only)      # specials always come first
     for title, category, veg in SECTIONS:
         if categories and category not in categories:
             continue
-        items = [i for i in menu.all_items() if i.category == category
+        items = [i for i in menu.all_items() if i.category == category and not i.special
                  and (veg is None or i.vegetarian == veg) and (i.vegetarian or not vegetarian_only)]
         if not items:
             continue
@@ -85,6 +113,9 @@ def format_welcome(menu: MenuTool, feedback: FeedbackTool, table: str,
             lines.append(f"Welcome back! Picked for you ({described}):")
             lines += [f"  • {p.name:<24} ⭐{p.rating:.1f}" for p in picks]
             lines.append("")
+    specials = format_specials(menu)
+    if specials:
+        lines += [s.lstrip("\n") for s in specials] + [""]
     lines.append(format_top_dishes(feedback))
     lines += ["", SHORTCUTS, "Or just tell me what you feel like eating."]
     return "\n".join(lines)

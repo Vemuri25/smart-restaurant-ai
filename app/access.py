@@ -4,10 +4,15 @@ Every guest and the manager is a *principal*. Memory is organised by namespace,
 and each namespace has an owner rule:
 
     customers/<ID>/...      private to guest <ID>        (read + write: that guest only)
-    manager/...             private to the manager       (read + write: manager only)
+    manager/...             private to the manager       (read + write: manager only, e.g. drafts)
     restaurant/specials     shared                       (read: everyone, write: manager only)
-    restaurant/..., feedback/...  shared                 (read: everyone, write: guests and manager,
-                                                          through tools that validate every record)
+    restaurant/settings     shared                       (read: everyone, write: manager only, e.g. clock)
+    restaurant/..., feedback/...  shared                 (read: everyone, write: guests, waiter and
+                                                          manager, through tools that validate records)
+
+Principals: each guest, the manager (Menu agent) and the waiter system (Waiter agent,
+which reads the shared board and records special sales, but can never write specials
+or read a guest's private memory).
 
 ScopedStore wraps the real store and checks the rule on every call, so a mistake
 anywhere in the code cannot leak one guest's private data to another.
@@ -21,7 +26,8 @@ from typing import Any, Iterable
 from langgraph.store.base import BaseStore
 
 MANAGER_ID = "MANAGER"
-MANAGER_ONLY_WRITE = {("restaurant", "specials"), ("restaurant", "stock")}
+WAITER_ID = "WAITER"
+MANAGER_ONLY_WRITE = {("restaurant", "specials"), ("restaurant", "stock"), ("restaurant", "settings")}
 
 
 class AccessDenied(PermissionError):
@@ -31,18 +37,22 @@ class AccessDenied(PermissionError):
 @dataclass(frozen=True)
 class Principal:
     user_id: str
-    role: str                     # "guest" | "manager"
+    role: str                     # "guest" | "manager" | "waiter"
 
     @staticmethod
     def guest(user_id: str) -> "Principal":
         uid = user_id.strip().upper()
-        if not uid or uid == MANAGER_ID:
+        if not uid or uid in (MANAGER_ID, WAITER_ID):
             raise ValueError(f"'{user_id}' cannot be used as a guest id")
         return Principal(uid, "guest")
 
     @staticmethod
     def manager() -> "Principal":
         return Principal(MANAGER_ID, "manager")
+
+    @staticmethod
+    def waiter() -> "Principal":
+        return Principal(WAITER_ID, "waiter")
 
     @staticmethod
     def of(user_id: str) -> "Principal":

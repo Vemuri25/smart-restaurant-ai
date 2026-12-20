@@ -131,11 +131,12 @@ class FeedbackTool:
 
     def dish_score(self, dish_id: str) -> dict:
         item = self.menu.get_item(dish_id)
-        base, _ = self.menu.base_rating(dish_id)
+        base, base_count = self.menu.base_rating(dish_id)
         reviews = self.dish_reviews(dish_id)
         n = len(reviews)
         total = sum(r["stars"] for r in reviews)
-        score = (PRIOR_WEIGHT * base + total) / (PRIOR_WEIGHT + n)
+        weight = PRIOR_WEIGHT if base_count else 0          # new dishes and specials have no prior
+        score = (weight * base + total) / (weight + n) if weight + n else 0.0
         return {"dish_id": dish_id, "name": item.name, "score": round(score, 2),
                 "new_reviews": n, "new_average": round(total / n, 2) if n else None,
                 "photos": sum(1 for r in reviews if r["photo"])}

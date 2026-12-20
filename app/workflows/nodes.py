@@ -204,7 +204,8 @@ class RestaurantNodes:
             for issue in state["validation"]["issues"]:
                 dish = self.menu.get_item(issue["item_id"])
                 exclude.add(dish.id)
-                similar = self._search({"cuisine": dish.cuisine, "categories": [dish.category],
+                similar = self._search({"cuisine": None if dish.special else dish.cuisine,
+                                        "categories": [dish.category],
                                         "dietary": "vegetarian" if dish.vegetarian else filters.get("dietary"),
                                         "spice_level": filters.get("spice_level")}, exclude)[:2]
                 alternatives_for[dish.id] = [s["id"] for s in similar]
@@ -359,11 +360,24 @@ class RestaurantNodes:
                     if not self.menu.get_item(l["item_id"]).available]
         if sold_out:
             return _reply(state, "submit_order[blocked]",
-                          f"Sorry, {', '.join(sold_out)} sold out while you were deciding, so I did NOT "
-                          "place the order. Would you like something else?", order_status="cancelled")
-
+                          f"Sorry, {', '.join(sold_out)} is no longer available (sold out or taken off "
+                          "tonight's menu while you were deciding), so I did NOT place the order. "
+                          "Would you like something else?", order_status="cancelled")
         bill = state["bill"]
+        board = self.menu.specials
+        for l in bill["lines"]:                    # specials have a limited number of portions
+            record = board.get(l["item_id"]) if board else None
+            left = board.portions_left(record) if record else None
+            if left is not None and l["quantity"] > left:
+                return _reply(state, "submit_order[blocked]",
+                              f"Sorry, only {left} portion(s) of {l['name']} are left, so I did NOT place "
+                              "the order. Shall I make it fewer?", order_status="cancelled")
+
+        # The bill keeps the prices the guest approved (price lock), even if a special changed since.
         order = self.orders.submit(customer_id, thread_id, bill)
+        for l in bill["lines"]:
+            if board and board.get(l["item_id"]):
+                board.record_sale(l["item_id"], l["quantity"])
         self._memory(config).record_order(
             order["order_id"], [l["name"] for l in bill["lines"]], thread_id,
             lines=[{"item_id": l["item_id"], "name": l["name"], "quantity": l["quantity"],

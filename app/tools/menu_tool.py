@@ -20,7 +20,7 @@ CATEGORIES = ["appetizers", "main_course", "breads", "beverages", "desserts"]
 # Per-dish spice choice: the guest types l, m or h (or says it in words).
 SPICE_KEYS = {"l": "mild", "m": "medium", "h": "hot"}
 SPICE_WORD = {"mild": "low", "medium": "medium", "hot": "hot"}      # how a choice is shown
-OPTIONAL_FIELDS = {"spice_adjustable": False}                     # may be left out of menu.json
+OPTIONAL_FIELDS = {"spice_adjustable": False, "special": False}   # may be left out of menu.json
 STATIONS = ["kitchen", "bar", "dessert"]
 
 
@@ -40,6 +40,7 @@ class MenuItem:
     station: str
     description: str
     spice_adjustable: bool = False   # the kitchen can make it low, medium or hot
+    special: bool = False            # comes from the specials board, not menu.json
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -67,6 +68,29 @@ class MenuTool:
             self._items[item.id] = item
         self._sold_out: dict[str, bool] = {}   # live changes from the kitchen
         self._live_ratings: dict[str, tuple[float, int]] = {}   # from customer feedback
+        self.specials = None                   # SpecialsBoard, attached by the agents
+
+    # --------------------------------------------------------------- specials
+    def attach_specials(self, board) -> None:
+        """Let today's approved specials appear on the menu next to the regular dishes."""
+        self.specials = board
+
+    def _special_item(self, record: dict) -> MenuItem:
+        status = self.specials.status(record)
+        return MenuItem(
+            id=record["special_id"], name=record["name"], category=record["category"],
+            cuisine=record.get("cuisine") or "Chef's special", spice_level=record["spice_level"],
+            vegetarian=record["vegetarian"], vegan=record["vegan"], price=record["price"],
+            rating=0.0, review_count=0, available=status == "active",
+            station={"beverages": "bar", "desserts": "dessert"}.get(record["category"], "kitchen"),
+            description=record.get("description") or "", spice_adjustable=record["spice_adjustable"],
+            special=True)
+
+    def special_items(self) -> list[MenuItem]:
+        """Specials guests can see now (in their time window), sold out ones included."""
+        if self.specials is None:
+            return []
+        return [self._live(self._special_item(r)) for r in self.specials.on_menu()]
 
     # ------------------------------------------------------------- validation
     @staticmethod
@@ -88,6 +112,7 @@ class MenuTool:
             (isinstance(raw["rating"], (int, float)) and 0 <= raw["rating"] <= 5, "rating must be between 0 and 5"),
             (all(isinstance(raw[k], bool) for k in ("vegetarian", "vegan", "available", "spice_adjustable")),
              "vegetarian, vegan, available and spice_adjustable must be true or false"),
+            (raw["special"] is False, "specials are added by the manager, not in menu.json"),
             (not raw["vegan"] or raw["vegetarian"], "a vegan dish must also be vegetarian"),
         ]
         for ok, message in checks:
@@ -97,11 +122,14 @@ class MenuTool:
 
     # ---------------------------------------------------------------- lookups
     def all_items(self) -> list[MenuItem]:
-        return [self._live(item) for item in self._items.values()]
+        return [self._live(item) for item in self._items.values()] + self.special_items()
 
     def get_item(self, item_id: str) -> MenuItem | None:
         item = self._items.get(item_id)
-        return self._live(item) if item else None
+        if item:
+            return self._live(item)
+        record = self.specials.get(item_id) if self.specials else None
+        return self._live(self._special_item(record)) if record else None   # also old specials
 
     def find_by_name(self, name: str) -> MenuItem | None:
         wanted = name.strip().lower()
@@ -140,18 +168,18 @@ class MenuTool:
 
     # ----------------------------------------------------------- availability
     def set_available(self, item_id: str, available: bool) -> None:
-        if item_id not in self._items:
+        if self.get_item(item_id) is None:
             raise KeyError(f"Unknown item {item_id}")
         self._sold_out[item_id] = available
 
     def base_rating(self, item_id: str) -> tuple[float, int]:
-        """Rating and review count from menu.json, before any live feedback."""
-        item = self._items[item_id]
-        return item.rating, item.review_count
+        """Rating and review count from menu.json, before any live feedback (specials start at 0)."""
+        item = self._items.get(item_id)
+        return (item.rating, item.review_count) if item else (0.0, 0)
 
     def set_live_rating(self, item_id: str, rating: float, review_count: int) -> None:
         """Called by the feedback tool so rankings follow what customers think."""
-        if item_id not in self._items:
+        if self.get_item(item_id) is None:
             raise KeyError(f"Unknown item {item_id}")
         self._live_ratings[item_id] = (round(rating, 2), review_count)
 
