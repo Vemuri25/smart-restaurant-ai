@@ -14,10 +14,11 @@ Read the customer's message and return ONLY a JSON object with exactly these fie
     "cuisine": string or null,
     "spice_level": "mild" | "medium" | "hot" | null,
     "dietary": "vegetarian" | "vegan" | null,
-    "categories": list chosen from ["appetizers", "main_course", "beverages", "desserts"],
+    "categories": list chosen from ["appetizers", "main_course", "breads", "beverages", "desserts"],
     "max_price": number or null
   },
-  "requested_items": [{"name": dish name copied exactly from the menu, "quantity": integer}]
+  "requested_items": [{"name": dish name copied exactly from the menu, "quantity": integer,
+                      "spice": "mild" | "medium" | "hot" | null}]
 }
 
 How to decide the intent:
@@ -36,6 +37,9 @@ Lasting preferences versus request filters:
 - request_filters apply to THIS request only: "recommend an Indian dinner" sets
   request_filters.cuisine, not preference_updates.cuisine.
 - "dinner", "lunch" or "a meal" means a full meal: leave categories empty.
+- requested_items[].spice is ONLY for how spicy the guest wants THAT dish tonight
+  ("biryani extra hot" -> "hot", "not spicy" or "low" -> "mild"). Otherwise null.
+- Breads and naans are the "breads" category.
 
 Rules:
 - Cuisine must be one of: {cuisines}. Use null if none fits.

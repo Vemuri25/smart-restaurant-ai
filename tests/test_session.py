@@ -47,14 +47,15 @@ def test_welcome_back_shows_personal_picks(agent):
 def test_browse_button_shows_full_menu_without_llm(agent):
     r = agent.chat(C, "t1", "Browse menu", intent="browse_menu")
     assert r.trace == ["load_memory", "understand_request[button:browse_menu]", "update_memory", "show_menu"]
-    for title in ("APPETIZERS", "MAIN COURSE", "BEVERAGES", "DESSERTS"):
+    for title in ("APPETIZERS", "VEG MAINS", "NON-VEG MAINS", "BREADS & NAANS",
+                  "DRINKS & BEVERAGES", "DESSERTS & ICE CREAMS"):
         assert title in r.response
     assert "Butter Chicken" in r.response and "SOLD OUT" in r.response
 
 
 def test_browse_in_words_can_filter_by_course(agent):
     r = agent.chat(C, "t1", "what desserts do you have?")
-    assert "DESSERTS" in r.response and "MAIN COURSE" not in r.response
+    assert "DESSERTS" in r.response and "MAINS" not in r.response
     assert agent.order_board.orders == []                    # browsing never orders
 
 

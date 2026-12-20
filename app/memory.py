@@ -168,6 +168,17 @@ class MemoryManager:
         })
         return True
 
+    def last_spice(self, item_id: str) -> str | None:
+        """The spice this guest chose for this dish last time (from their own saved orders)."""
+        if not self.has_consent():
+            return None
+        orders, _ = self.get_order_history(limit=100_000)
+        for order in orders:
+            for line in order.get("lines", []):
+                if line.get("item_id") == item_id and line.get("spice"):
+                    return line["spice"]
+        return None
+
     def get_order_history(self, offset: int = 0, limit: int = 5) -> tuple[list[dict], int]:
         """This guest's orders, newest first, one page at a time. Returns (page, total count)."""
         orders = [item.value for item in self.store.search(self._ns("orders"), limit=100_000)]

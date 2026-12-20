@@ -14,7 +14,7 @@ from datetime import datetime, timezone
 
 from langgraph.store.base import BaseStore
 
-COURSE = {"appetizers": 1, "beverages": 1, "main_course": 2, "desserts": 3}
+COURSE = {"appetizers": 1, "beverages": 1, "main_course": 2, "breads": 2, "desserts": 3}
 NS_ORDERS = ("restaurant", "orders")
 
 
@@ -33,6 +33,7 @@ class OrderBoard:
         for line in bill["lines"]:
             tickets.setdefault(line["station"], []).append({
                 "item_id": line["item_id"], "name": line["name"], "quantity": line["quantity"],
+                "spice": line.get("spice"),              # printed on the kitchen ticket
                 "course": COURSE.get(line["category"], 2), "status": "queued",
             })
         for lines in tickets.values():

@@ -6,7 +6,7 @@
 Buttons (they change with the moment):
   before ordering:  1 Menu · 2 Call waiter · 3 My previous orders (returning guests)
   after ordering:   1 Order more · 2 Call waiter · 3 My previous orders · 4 I'm done, bill please · 5 That's all for now
-  placing an order: type y or n
+  placing an order: type y or n, then l / m / h for the spice of each adjustable dish
   paying the bill:  type online or cash
 Commands:  /new (new visit, memory kept)  /memory  /consent on|off  /soldout ID  /restock ID  /trace
            /peek GUEST_ID  (try to read another guest's orders: shows the access check)
@@ -22,6 +22,8 @@ import uuid
 from app.access import AccessDenied, Principal
 from app.agent import RestaurantAgent, TurnResult
 from app.presenters import ALL_SET, format_previous_orders, shortcuts
+from app.tools.menu_tool import SPICE_KEYS, SPICE_WORD, parse_spice
+from app.workflows.nodes import APPROVE
 from app.storage import DEFAULT_DB_PATH
 
 
@@ -61,6 +63,22 @@ def feedback_form(agent: RestaurantAgent, customer: str, thread: str, pending: d
     if not dishes and not overall:
         return agent.skip_feedback(customer, thread)
     return agent.submit_feedback(customer, thread, dishes, overall)
+
+
+def spice_form(options: list[dict]) -> dict[str, str]:
+    """After a "y": ask l / m / h for each dish the kitchen can adjust. Enter keeps the default."""
+    print("\n🌶️  How spicy would you like it?  l = low   m = medium   h = hot   (Enter = keep)")
+    choices = {}
+    for o in options:
+        key = next(k for k, v in SPICE_KEYS.items() if v == o["default"])
+        while True:
+            raw = input(f"  {o['name']}: l/m/h (Enter = {key}, {SPICE_WORD[o['default']]}, {o['why']}): ").strip()
+            if raw == "" or parse_spice(raw):
+                break
+            print("   Please type l, m or h, or press Enter.")
+        if raw:
+            choices[o["item_id"]] = raw
+    return choices
 
 
 def show_history(agent: RestaurantAgent, customer: str) -> None:
@@ -132,6 +150,12 @@ def main() -> None:
                 print(f"\n⛔ Access denied: {exc}")
         elif command == "/trace":
             print(" -> ".join(last.trace) if last else "[nothing yet]")
+        elif waiting_for == "order_approval" and APPROVE.search(text) and waiting.get("spice_options"):
+            # "y": ask the spice for each adjustable dish, then place the order
+            choices = spice_form(waiting["spice_options"])
+            last = agent.answer_approval(customer, thread,
+                                         {"decision": "approve", "feedback": text, "spice": choices})
+            show(last)
         elif waiting_for in ("order_approval", "replacement", "payment"):
             # a y/n or online/cash question is open: the answer goes straight to it
             last = agent.chat(customer, thread, text)

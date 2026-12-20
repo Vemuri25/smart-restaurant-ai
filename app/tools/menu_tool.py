@@ -7,6 +7,7 @@ tool returns, and the bill is always calculated here with plain arithmetic.
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import asdict, dataclass, fields, replace
 from pathlib import Path
 from typing import Iterable
@@ -15,7 +16,11 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_MENU_PATH = PROJECT_ROOT / "data" / "menu.json"
 
 SPICE_ORDER = ["mild", "medium", "hot"]
-CATEGORIES = ["appetizers", "main_course", "beverages", "desserts"]
+CATEGORIES = ["appetizers", "main_course", "breads", "beverages", "desserts"]
+# Per-dish spice choice: the guest types l, m or h (or says it in words).
+SPICE_KEYS = {"l": "mild", "m": "medium", "h": "hot"}
+SPICE_WORD = {"mild": "low", "medium": "medium", "hot": "hot"}      # how a choice is shown
+OPTIONAL_FIELDS = {"spice_adjustable": False}                     # may be left out of menu.json
 STATIONS = ["kitchen", "bar", "dessert"]
 
 
@@ -34,6 +39,7 @@ class MenuItem:
     available: bool
     station: str
     description: str
+    spice_adjustable: bool = False   # the kitchen can make it low, medium or hot
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -68,6 +74,7 @@ class MenuTool:
         """Turn one JSON entry into a MenuItem, or explain exactly what is wrong."""
         where = f"menu.json item #{position} ({raw.get('id', 'no id')})"
         expected = {f.name for f in fields(MenuItem)}
+        raw = {**OPTIONAL_FIELDS, **raw}
         missing, extra = expected - raw.keys(), raw.keys() - expected
         if missing:
             raise ValueError(f"{where}: missing field(s) {sorted(missing)}")
@@ -79,8 +86,8 @@ class MenuTool:
             (raw["station"] in STATIONS, f"station must be one of {STATIONS}"),
             (isinstance(raw["price"], (int, float)) and raw["price"] > 0, "price must be a positive number"),
             (isinstance(raw["rating"], (int, float)) and 0 <= raw["rating"] <= 5, "rating must be between 0 and 5"),
-            (all(isinstance(raw[k], bool) for k in ("vegetarian", "vegan", "available")),
-             "vegetarian, vegan and available must be true or false"),
+            (all(isinstance(raw[k], bool) for k in ("vegetarian", "vegan", "available", "spice_adjustable")),
+             "vegetarian, vegan, available and spice_adjustable must be true or false"),
             (not raw["vegan"] or raw["vegetarian"], "a vegan dish must also be vegetarian"),
         ]
         for ok, message in checks:
@@ -167,8 +174,11 @@ class MenuTool:
             qty = int(line.get("quantity", 1))
             if qty < 1:
                 raise ValueError("Quantity must be at least 1")
+            spice = line.get("spice") if item.spice_adjustable else None
+            if spice is not None and spice not in SPICE_ORDER:
+                raise ValueError(f"spice must be one of {SPICE_ORDER}")
             priced.append({
-                "item_id": item.id, "name": item.name, "quantity": qty,
+                "item_id": item.id, "name": item.name, "quantity": qty, "spice": spice,
                 "unit_price": item.price, "line_total": round(item.price * qty, 2),
                 "station": item.station, "category": item.category,
             })
@@ -176,3 +186,18 @@ class MenuTool:
         tax = round(subtotal * self.tax_rate, 2)
         return {"lines": priced, "subtotal": subtotal, "tax": tax,
                 "total": round(subtotal + tax, 2), "currency": self.currency}
+
+
+def parse_spice(text: str | None) -> str | None:
+    """'l' / 'm' / 'h', or words like 'not spicy', 'medium', 'extra hot' -> mild | medium | hot.
+    Empty or unclear -> None (keep the default). Spice never changes the price."""
+    t = (text or "").strip().lower()
+    if t in SPICE_KEYS:
+        return SPICE_KEYS[t]
+    if re.search(r"\b(not spicy|no spice|less spicy|low|mild)\b", t):
+        return "mild"
+    if re.search(r"\b(extra hot|very spicy|spicy|hot)\b", t):
+        return "hot"
+    if re.search(r"\b(medium|normal|regular)\b", t):
+        return "medium"
+    return None

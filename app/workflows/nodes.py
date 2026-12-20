@@ -19,7 +19,7 @@ from app.access import Principal, ScopedStore
 from app.agents.llm import LLMError, RestaurantLLM
 from app.memory import MemoryManager
 from app.tools.feedback_tool import FeedbackTool
-from app.tools.menu_tool import MenuTool
+from app.tools.menu_tool import SPICE_WORD, MenuTool, parse_spice
 from app.tools.order_board import OrderBoard
 from app.workflows.state import RestaurantState
 
@@ -29,6 +29,12 @@ MAX_DISHES = 3
 APPROVE = re.compile(r"^\s*(y|yes|yeah|yep|ok|okay|approve[d]?|confirm|sure|go ahead|place it|sounds good|perfect)\b", re.I)
 LABEL = {"cuisine": "cuisine", "spice_level": "spice level", "dietary": "dietary preference"}
 COURSE_ORDER = ["main_course", "appetizers", "beverages", "desserts"]
+
+
+def line_text(l: dict) -> str:
+    """'1 x Chicken Biryani · hot spice  $15.99' (spice only for dishes the kitchen can adjust)."""
+    spice = f" · {SPICE_WORD[l['spice']]} spice" if l.get("spice") else ""
+    return f"  {l['quantity']} x {l['name']}{spice}  ${l['line_total']:.2f}"
 
 
 def _ids(config: RunnableConfig) -> tuple[str, str]:
@@ -86,7 +92,7 @@ class RestaurantNodes:
             "intent": "other", "request_filters": {}, "preference_updates": {},
             "requested_items": [], "memory_report": {}, "effective_filters": {},
             "candidates": [], "notes": [], "validation": {}, "recommendation": {},
-            "proposed_order": [], "bill": {}, "approval": {}, "order_status": "none",
+            "proposed_order": [], "spice_options": [], "bill": {}, "approval": {}, "order_status": "none",
             "order_id": None, "response": "",
             "excluded_items": state.get("excluded_items", []),
             "trace": ["load_memory"],
@@ -107,7 +113,9 @@ class RestaurantNodes:
         for item in u.requested_items:
             match = self.menu.find_by_name(item.name)
             if match:
-                requested.append({"item_id": match.id, "name": match.name, "quantity": item.quantity})
+                spice = item.spice if match.spice_adjustable else None     # said in words: "extra hot"
+                requested.append({"item_id": match.id, "name": match.name, "quantity": item.quantity,
+                                  "spice": spice})
             else:
                 notes.append(f"'{item.name}' is not on our menu.")
         intent = u.intent
@@ -232,7 +240,8 @@ class RestaurantNodes:
 
         # A direct order with everything available needs no LLM.
         if state["intent"] == "order" and state["validation"]["valid"]:
-            proposed = [{"item_id": r["item_id"], "quantity": r["quantity"]} for r in state["requested_items"]]
+            proposed = [{"item_id": r["item_id"], "quantity": r["quantity"], "spice": r.get("spice")}
+                        for r in state["requested_items"]]
             return {"recommendation": {"ids": list(by_id), "message": f"{memory_note} Great choice!".strip(),
                                        "source": "direct"},
                     "proposed_order": proposed, "trace": _step(state, "recommend[direct]")}
@@ -281,16 +290,37 @@ class RestaurantNodes:
                 "trace": _step(state, "recommend[replacement]")}
 
     # ------------------------------------------------- 7. price (deterministic)
+    def _with_spice(self, proposed: list[dict], config: RunnableConfig) -> tuple[list[dict], list[dict]]:
+        """Give every adjustable dish a spice: what the guest said, else their last choice, else the
+        chef's standard. Returns the order and the dishes the guest may still choose for (l/m/h)."""
+        mm = self._memory(config)
+        lines, options = [], []
+        for line in proposed:
+            item = self.menu.get_item(line["item_id"])
+            if not item.spice_adjustable:
+                lines.append({**line, "spice": None})
+                continue
+            if line.get("spice"):
+                lines.append(line)
+                continue
+            last = mm.last_spice(item.id)
+            default, why = (last, "your last choice") if last else (item.spice_level, "chef's standard")
+            lines.append({**line, "spice": default})
+            options.append({"item_id": item.id, "name": item.name, "default": default, "why": why})
+        return lines, options
+
     def price_order(self, state: RestaurantState, config: RunnableConfig) -> dict:
-        course = {"appetizers": 1, "beverages": 2, "main_course": 3, "desserts": 4}
+        course = {"appetizers": 1, "beverages": 2, "main_course": 3, "breads": 3, "desserts": 4}
         ordered = sorted(state["proposed_order"],
                          key=lambda l: course.get(self.menu.get_item(l["item_id"]).category, 9))
+        ordered, spice_options = self._with_spice(ordered, config)
         bill = self.menu.price_order(ordered)
-        lines = "\n".join(f"  {l['quantity']} x {l['name']}  ${l['line_total']:.2f}" for l in bill["lines"])
+        lines = "\n".join(line_text(l) for l in bill["lines"])
         message = (f"{state['recommendation']['message']}\n\nProposed order:\n{lines}\n"
                    f"  Total incl. tax: ${bill['total']:.2f}\n"
                    "Shall I place this order? (y/n)")
         return {"bill": bill, "order_status": "pending_approval",
+                "spice_options": spice_options,
                 "recommendation": {**state["recommendation"], "message": message},
                 "messages": [{"role": "assistant", "content": message}],
                 "trace": _step(state, "price_order")}
@@ -298,16 +328,27 @@ class RestaurantNodes:
     # ------------------------------------------------- 8. human approval point
     def human_approval(self, state: RestaurantState, config: RunnableConfig) -> dict:
         # The graph pauses here. Nothing is submitted until the customer answers.
+        # spice_options: dishes the screen asks l/m/h for after a "y" (Enter keeps the default).
         answer = interrupt({"type": "order_approval",
                             "message": state["recommendation"]["message"],
-                            "bill": state["bill"]})
+                            "bill": state["bill"],
+                            "spice_options": state.get("spice_options", [])})
+        choices: dict[str, str] = {}
         if isinstance(answer, dict):
             text = str(answer.get("feedback", ""))
             decision = "approve" if str(answer.get("decision", "")).lower() == "approve" else "reject"
+            choices = {k: s for k, v in (answer.get("spice") or {}).items() if (s := parse_spice(v))}
         else:
             text = str(answer)
             decision = "approve" if APPROVE.search(text) else "reject"
-        return {"approval": {"decision": decision, "feedback": text},
+            said = parse_spice(re.sub(r"^\s*\w+\b", "", text))     # "yes, make it hot"
+            if said:
+                choices = {o["item_id"]: said for o in state.get("spice_options", [])}
+        bill = state["bill"]
+        if decision == "approve" and choices:
+            lines = [{**l, "spice": choices.get(l["item_id"], l.get("spice"))} for l in bill["lines"]]
+            bill = {**bill, "lines": lines}
+        return {"approval": {"decision": decision, "feedback": text}, "bill": bill,
                 "messages": [{"role": "user", "content": text or decision}],
                 "trace": _step(state, f"human_approval[{decision}]")}
 
@@ -325,14 +366,20 @@ class RestaurantNodes:
         order = self.orders.submit(customer_id, thread_id, bill)
         self._memory(config).record_order(
             order["order_id"], [l["name"] for l in bill["lines"]], thread_id,
-            lines=[{"item_id": l["item_id"], "name": l["name"], "quantity": l["quantity"]} for l in bill["lines"]],
+            lines=[{"item_id": l["item_id"], "name": l["name"], "quantity": l["quantity"],
+                    "spice": l.get("spice")} for l in bill["lines"]],
             total=bill["total"])
         self.feedback.register_order(order["order_id"], customer_id, [l["item_id"] for l in bill["lines"]])
         extra = {"thread_orders": [order["order_id"]]}
-        lines = "\n".join(f"  {l['quantity']} x {l['name']}  ${l['line_total']:.2f}" for l in bill["lines"])
+        lines = "\n".join(line_text(l) for l in bill["lines"])
+        hot = [l["name"] for l in bill["lines"] if l.get("spice") == "hot"]
+        heads_up = ""
+        if hot and state.get("memory_prefs", {}).get("spice_level") == "mild":
+            heads_up = (f"\n🌶️ Heads-up: you usually prefer mild, so note that {', '.join(hot)} "
+                        "will come hot as you chose. Tell your waiter if you want it changed.")
         text = (f"Order {order['order_id']} placed and sent to: {', '.join(sorted(order['station_tickets']))}.\n"
                 f"{lines}\n  Subtotal ${bill['subtotal']:.2f} + tax ${bill['tax']:.2f} = ${bill['total']:.2f}\n"
-                "Starters and drinks come first, then mains, then desserts.\n\n"
+                f"Starters and drinks come first, then mains, then desserts.{heads_up}\n\n"
                 "Would you like to order anything else, or are you all set?")
         return _reply(state, "submit_order", text, order_status="submitted",
                       order_id=order["order_id"], **extra)

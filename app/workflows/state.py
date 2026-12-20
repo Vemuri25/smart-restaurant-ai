@@ -36,7 +36,8 @@ class RestaurantState(TypedDict, total=False):
     alternatives_for: dict[str, list[str]]   # sold-out dish id -> similar dish ids
     replacement_offers: list[dict]   # replacements still waiting for a y/n
     recommendation: dict[str, Any]
-    proposed_order: list[dict]       # [{"item_id", "quantity"}]
+    proposed_order: list[dict]       # [{"item_id", "quantity", "spice"}]
+    spice_options: list[dict]        # adjustable dishes the guest can set to l / m / h
     bill: dict[str, Any]
 
     # approval and outcome

@@ -7,10 +7,15 @@ terminal chat and later the web interface.
 from __future__ import annotations
 
 from app.tools.feedback_tool import FeedbackTool
-from app.tools.menu_tool import CATEGORIES, MenuTool
+from app.tools.menu_tool import SPICE_WORD, MenuTool
 
-TITLES = {"appetizers": "APPETIZERS", "main_course": "MAIN COURSE",
-          "beverages": "BEVERAGES", "desserts": "DESSERTS"}
+# Menu sections in the order guests read them: (title, category, vegetarian filter)
+SECTIONS = [("APPETIZERS", "appetizers", None),
+            ("VEG MAINS", "main_course", True),
+            ("NON-VEG MAINS", "main_course", False),
+            ("BREADS & NAANS", "breads", None),
+            ("DRINKS & BEVERAGES", "beverages", None),
+            ("DESSERTS & ICE CREAMS", "desserts", None)]
 CHILLI = {"mild": "🌶️", "medium": "🌶️🌶️", "hot": "🌶️🌶️🌶️"}
 
 SHORTCUTS = "[1] Menu   [2] Call waiter"
@@ -40,17 +45,23 @@ def shortcuts(has_orders: bool, waiting_for: str | None = None, has_history: boo
 
 def format_menu(menu: MenuTool, categories: list[str] | None = None, vegetarian_only: bool = False) -> str:
     lines = [f"📖 {menu.restaurant}: {'Menu' if categories else 'Full Menu'}"]
-    for category in categories or CATEGORIES:
+    for title, category, veg in SECTIONS:
+        if categories and category not in categories:
+            continue
         items = [i for i in menu.all_items() if i.category == category
-                 and (i.vegetarian or not vegetarian_only)]
+                 and (veg is None or i.vegetarian == veg) and (i.vegetarian or not vegetarian_only)]
         if not items:
             continue
-        lines.append(f"\n{TITLES.get(category, category.upper())}")
+        lines.append(f"\n{title}")
         for i in items:
             diet = "vegan" if i.vegan else "veg" if i.vegetarian else ""
-            right = f"⭐{i.rating:<4} ${i.price:>6.2f}" if i.available else "SOLD OUT"
-            lines.append(f"  {i.name:<24} {CHILLI[i.spice_level]:<8} {diet:<6} {right}")
-    lines.append("\nType a dish name to order, or ask me for a recommendation.")
+            adjust = "l/m/h" if i.spice_adjustable else ""
+            stars = f"⭐{i.rating:<4}" if i.review_count else "NEW  "
+            right = f"{stars} ${i.price:>6.2f}" if i.available else "SOLD OUT"
+            chilli = CHILLI[i.spice_level] if category in ("appetizers", "main_course") else ""
+            lines.append(f"  {i.name:<24} {chilli:<8} {diet:<6} {adjust:<6} {right}")
+    lines.append("\nl/m/h = choose your spice for that dish: low, medium or hot (same price).")
+    lines.append("Type a dish name to order, or ask me for a recommendation.")
     return "\n".join(lines)
 
 
@@ -85,6 +96,7 @@ def format_previous_orders(orders: list[dict], total: int, offset: int) -> str:
     lines = ["📜 Your previous orders (newest first)"]
     for o in orders:
         dishes = ", ".join(f"{l['name']}" + (f" ×{l['quantity']}" if l.get("quantity", 1) > 1 else "")
+                           + (f" ({SPICE_WORD[l['spice']]})" if l.get("spice") else "")
                            for l in o.get("lines", []))
         amount = f"${o['total']:.2f}" if o.get("total") is not None else ""
         lines.append(f"  {o['created_at'][:10]}  {dishes:<58} {amount}")

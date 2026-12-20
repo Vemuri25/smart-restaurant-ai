@@ -21,7 +21,7 @@ from app.tools.menu_tool import MenuTool
 load_dotenv()
 
 Spice = Literal["mild", "medium", "hot"]
-Category = Literal["appetizers", "main_course", "beverages", "desserts"]
+Category = Literal["appetizers", "main_course", "breads", "beverages", "desserts"]
 
 
 class LLMError(RuntimeError):
@@ -59,6 +59,15 @@ class RequestFilters(_Lenient):
 class RequestedItem(BaseModel):
     name: str
     quantity: int = Field(default=1, ge=1, le=20)
+    spice: Optional[Spice] = None        # only when the guest says how spicy THIS dish should be
+
+    @field_validator("spice", mode="before")
+    @classmethod
+    def _spice_words(cls, value: Any) -> Any:
+        if isinstance(value, str):
+            value = value.strip().lower()
+            return {"low": "mild", "": None, "none": None}.get(value, value)
+        return value
 
 
 class Understanding(BaseModel):
